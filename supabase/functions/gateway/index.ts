@@ -3888,6 +3888,7 @@ async function handleAdminCheckPackageTrade(req: Request, body: any) {
   if (!op) return json({ ...base, ok: false, detail: 'No operator Torn key, so the trade could not be checked. Add OPERATOR_TORN_KEY in Supabase or save a key in the Partners tab.' });
 
   const clientId = String(txn.torn_id);
+  const incomingRows: { row: any; money: number; ts: number }[] = [];
   // 5 min of slack before the request in case they set the trade up early.
   const fromTs = Math.floor(new Date(txn.created_at).getTime() / 1000) - 300;
   let received = 0;
@@ -3922,8 +3923,7 @@ async function handleAdminCheckPackageTrade(req: Request, body: any) {
       const incoming = (t.includes('incoming') || t.includes('receive')) && !t.includes('outgoing');
       const money = Number(d.money ?? d.amount ?? 0);
       if (incoming && money > 0) {
-        received += money;
-        base.matched.push({ ...row, amount: money });
+        incomingRows.push({ row, money, ts: Number(entry.timestamp || 0) });
       } else if (base.other_entries.length < 15) {
         base.other_entries.push(row);
       }
@@ -3936,17 +3936,33 @@ async function handleAdminCheckPackageTrade(req: Request, body: any) {
 
   if (scanError) return json({ ...base, ok: false, detail: `Couldn't read your log (${scanError}).` });
 
+  // Shared registry: skip money Bounty Hunter already counted as a deposit.
+  const regPayments = incomingRows.filter((x) => x.ts > 0).map((x) => ({ sender_id: Number(clientId), amount: x.money, paid_at: x.ts, ref: `txn:${txn.id}` }));
+  const { results: regResults, note: registryNote } = await claimWithRegistry(regPayments);
+  const bountyHunter: any[] = [];
+  for (const x of incomingRows) {
+    if (x.ts > 0 && ownedByBountyHunter(regResults, { sender_id: Number(clientId), amount: x.money, paid_at: x.ts })) {
+      bountyHunter.push({ ...x.row, amount: x.money, note: 'already counted as a Bounty Hunter deposit' });
+      continue;
+    }
+    received += x.money;
+    base.matched.push({ ...x.row, amount: x.money });
+  }
+  (base as any).bounty_hunter_deposits = bountyHunter;
+  (base as any).registry_note = registryNote;
+
   const enough = received >= due;
   return json({
     ...base,
     ok: true,
     received,
     enough,
-    detail: enough
+    detail: (enough
       ? `Found ${formatMoney(received)} from ${txn.torn_name} — covers the ${formatMoney(due)} due.`
       : received > 0
       ? `Only found ${formatMoney(received)} from ${txn.torn_name}; ${formatMoney(due)} is due (short ${formatMoney(due - received)}).`
-      : `No money from ${txn.torn_name} found in your log since the request. ${formatMoney(due)} is due.`,
+      : `No money from ${txn.torn_name} found in your log since the request. ${formatMoney(due)} is due.`)
+      + (bountyHunter.length ? ` Ignored ${bountyHunter.length} transfer(s) already counted as Bounty Hunter deposits.` : ''),
   });
 }
 
@@ -4100,6 +4116,52 @@ async function handleAdminRecordPartnerPayment(req: Request, body: any) {
   return json({ success: true });
 }
 
+
+// ── Shared payment registry (Bounty Hunter) ─────────────────────────────
+// Bounty Hunter (bountyhunter.girovagabondo.com) is also paid by Send Money to
+// GiroVagabondo. Its gateway keeps a registry of transfers each app has
+// counted, fingerprinted by sender + amount + time (±3 s), so one transfer is
+// never counted by both apps. Happy Jump claims each payment before counting
+// it; a payment already claimed by Bounty Hunter is skipped.
+// FAILS OPEN: no secret / registry unreachable → count exactly as before.
+// Env: PAYMENT_REGISTRY_SECRET (same value as on Bounty Hunter),
+//      BH_REGISTRY_URL (optional; defaults to Bounty Hunter's gateway).
+type RegistryPayment = { sender_id: number; amount: number; paid_at: number; ref: string };
+type RegistryResult = { claimed: boolean; owner_app: string } | null;
+
+function registryKey(p: { sender_id: number; amount: number; paid_at: number }) {
+  return `${p.sender_id}:${p.amount}:${p.paid_at}`;
+}
+
+async function claimWithRegistry(payments: RegistryPayment[]): Promise<{ results: Map<string, RegistryResult>; note: string | null }> {
+  const results = new Map<string, RegistryResult>();
+  const secret = Deno.env.get('PAYMENT_REGISTRY_SECRET');
+  if (!secret || payments.length === 0) return { results, note: secret ? null : 'registry not configured' };
+  const url = Deno.env.get('BH_REGISTRY_URL') || 'https://eennefxcyauklraqrtvt.supabase.co/functions/v1/gateway';
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-registry-secret': secret },
+      body: JSON.stringify({ action: 'registry-claim', app: 'happyjump', payments }),
+      signal: AbortSignal.timeout(6000),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) return { results, note: `registry unavailable (${data?.error || res.status}) — counted without it` };
+    for (const r of data.results || []) {
+      results.set(registryKey(r), { claimed: Boolean(r.claimed), owner_app: String(r.owner_app || '') });
+    }
+    return { results, note: null };
+  } catch (e) {
+    return { results, note: `registry unreachable (${(e as Error).message}) — counted without it` };
+  }
+}
+
+/** True if this payment belongs to Bounty Hunter (claimed there first). Unknown → false (fail open). */
+function ownedByBountyHunter(results: Map<string, RegistryResult>, p: { sender_id: number; amount: number; paid_at: number }) {
+  const r = results.get(registryKey(p));
+  return Boolean(r && !r.claimed && r.owner_app === 'bountyhunter');
+}
+
 async function handleVerifyPayment(body: any) {
   const { txn_id } = body;
   if (!txn_id) return json({ error: 'Missing txn_id' }, 400);
@@ -4200,16 +4262,36 @@ async function handleVerifyPayment(body: any) {
     }
   }
   // 1. Check structured log data for "Money send" to operator (most reliable)
+  const structured: { entry: any; amount: number; ts: number }[] = [];
   for (const entry of allLogEntries) {
     const title = String(entry.title || entry.log || '').toLowerCase();
     const data = entry.data || {};
     if ((title.includes('money send') || title.includes('money transfer')) &&
         String(data.receiver || '') === operatorTornId &&
         Number(data.money || 0) > 0) {
-      const amount = Number(data.money);
-      totalPaid += amount;
-      matchedEvents.push(`${entry.title} — $${amount.toLocaleString()} (log structured data)`);
+      structured.push({ entry, amount: Number(data.money), ts: Number(entry.timestamp || 0) });
     }
+  }
+  // Skip sends Bounty Hunter already counted as a deposit (shared registry).
+  const regPayments = structured
+    .filter((x) => x.ts > 0 && !`${JSON.stringify(x.entry.data || {})} ${JSON.stringify(x.entry.params || {})}`.toLowerCase().includes('bounty'))
+    .map((x) => ({ sender_id: Number(tornId), amount: x.amount, paid_at: x.ts, ref: `txn:${txn_id}` }));
+  const { results: regResults, note: registryNote } = await claimWithRegistry(regPayments);
+  const skippedForBountyHunter: string[] = [];
+  for (const x of structured) {
+    // A send whose message says "bounty" is a Bounty Hunter deposit, never a Happy Jump payment
+    // (only works if Torn's log carries the Send Money message).
+    const msgHay = `${JSON.stringify(x.entry.data || {})} ${JSON.stringify(x.entry.params || {})}`.toLowerCase();
+    if (msgHay.includes('bounty')) {
+      skippedForBountyHunter.push(`${formatMoney(x.amount)} at ${new Date(x.ts * 1000).toISOString()} (tagged "bounty")`);
+      continue;
+    }
+    if (x.ts > 0 && ownedByBountyHunter(regResults, { sender_id: Number(tornId), amount: x.amount, paid_at: x.ts })) {
+      skippedForBountyHunter.push(`${formatMoney(x.amount)} at ${new Date(x.ts * 1000).toISOString()}`);
+      continue;
+    }
+    totalPaid += x.amount;
+    matchedEvents.push(`${x.entry.title} — $${x.amount.toLocaleString()} (log structured data)`);
   }
 
   // 2. Also check event text for plain-text matches (fallback)
@@ -4261,10 +4343,13 @@ async function handleVerifyPayment(body: any) {
     console.log(`[verify-payment] No match found. ${diag}${sampleEntries}`);
     return json({
       verified: false,
-      detail: allEntries.length === 0
+      detail: skippedForBountyHunter.length > 0
+        ? `Found ${skippedForBountyHunter.length} send(s) to Giro, but they were already counted as Bounty Hunter deposits (${skippedForBountyHunter.join(', ')}). Send the Happy Jump payment separately.`
+        : allEntries.length === 0
         ? `Your Torn API returned 0 events/log entries ${diag}. This usually means your API key is missing "Log" permissions. Try creating a new key with the link on the home page.`
         : `Could not find any payment to Giro in ${allEntries.length} recent entries. If you just sent the money, wait a moment and try again.`,
       debug_entries: debugEntries,
+      registry_note: registryNote,
     });
   }
 
@@ -4285,7 +4370,9 @@ async function handleVerifyPayment(body: any) {
       amount_paid: totalPaid,
       balance_due: balanceDue,
       suggested_price: expectedAmount,
-      detail: `You've paid ${formatMoney(totalPaid)} of ${formatMoney(expectedAmount)}${creditNote}. Balance due: ${formatMoney(balanceDue)}.`,
+      detail: `You've paid ${formatMoney(totalPaid)} of ${formatMoney(expectedAmount)}${creditNote}. Balance due: ${formatMoney(balanceDue)}.`
+        + (skippedForBountyHunter.length ? ` (Not counted, already a Bounty Hunter deposit: ${skippedForBountyHunter.join(', ')}.)` : ''),
+      registry_note: registryNote,
     });
   }
 
