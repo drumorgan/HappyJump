@@ -44,15 +44,43 @@
           <span>Sign in to Faction Events</span>
         </div>
         <div class="card-body">
-          <p class="form-intro">Faction Events keeps your Torn API key encrypted on our server so you don't have to re-enter it every visit. Sign in once and your counts refresh automatically when anyone loads the event page.</p>
+          <p class="form-intro">Enter your GiroVagabondo Suite Key once — we'll remember you so you can jump straight in next time.</p>
           <form id="fe-sign-in-form">
-            <label class="fe-label">Torn API key
-              <input type="text" id="fe-sign-in-key" placeholder="Your Torn API key" autocomplete="off" required />
-            </label>
-            <button type="submit" class="submit-btn-alt">Sign in</button>
+            <input type="text" id="fe-sign-in-key" placeholder="Your Torn API key" autocomplete="off" required />
+            <button type="submit" class="submit-btn-alt">Look Up</button>
           </form>
-          <p class="key-note">No key? <a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&user=basic,profile,log,calendar,attacks&title=FactionEvents" target="_blank" rel="noopener">Click here to create a Custom Key</a> — it only needs your name, level, faction, log, calendar, and attacks. Your key is encrypted server-side and tied only to Faction Events; signing out deletes it. Attack-tracking events need the <code>attacks</code> scope; if you minted a key before that was added, just create a new one with the link above.</p>
-          <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener" class="find-key-btn">Already made a Faction Events key? Find it on Torn &rarr;</a>
+          <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener" class="find-key-btn">Already have your Suite Key? Find it on Torn &rarr;</a>
+          <p class="key-note">Need a key? <a href="https://girovagabondo.com/#suite-key" target="_blank" rel="noopener">Create your GiroVagabondo Suite Key</a> — one key for every GiroVagabondo app. Your key is sent to our server once, encrypted with AES-256-GCM, and stored so you can auto-login. Your browser only holds an opaque session token — not the key itself. Sign Out wipes the server-side copy. See our <a href="#api-tos">API Terms of Service</a> below.</p>
+        </div>
+      </div>
+
+      <div class="card" id="api-tos">
+        <div class="card-header">
+          <span>API Terms of Service</span>
+        </div>
+        <div class="card-body">
+          <div class="tos-scroll">
+            <table class="tos-table">
+              <thead>
+                <tr>
+                  <th>Data Storage</th>
+                  <th>Data Sharing</th>
+                  <th>Purpose of Use</th>
+                  <th>Key Storage &amp; Sharing</th>
+                  <th>Key Access Level</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Persistent — your name, ID, faction and level, plus your counts for events you join, stored until you sign out</td>
+                  <td>Event leaderboards show your name and counts to anyone with the event link</td>
+                  <td>Public community tools (faction drinking, drug and attack leaderboards)</td>
+                  <td>Encrypted at rest (AES-256-GCM) server-side so returning visitors can auto-login / Not shared. Browser holds only an opaque session token; the raw key is never stored client-side. Sign Out deletes the server-side copy.</td>
+                  <td>GiroVagabondo Suite Key (Custom). Faction Events reads only: user → basic, profile, log, calendar, attacks</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -235,8 +263,8 @@
                  signed-in fate via .fe-join-key-row scope. -->
             <div class="fe-join-key-row">
               <input type="text" id="join-api-key" placeholder="Your Torn API key" autocomplete="off" />
-              <p class="key-note">No key? <a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&user=basic,profile,log,calendar,attacks&title=FactionEvents" target="_blank" rel="noopener">Click here to create a Custom Key</a> — it only needs your name, level, faction, log, calendar, and attacks. Attack-tracking events need the <code>attacks</code> scope; older keys without it stay at 0.</p>
-              <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener" class="find-key-btn">Already made a Faction Events key? Find it on Torn &rarr;</a>
+              <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener" class="find-key-btn">Already have your Suite Key? Find it on Torn &rarr;</a>
+              <p class="key-note">Need a key? <a href="https://girovagabondo.com/#suite-key" target="_blank" rel="noopener">Create your GiroVagabondo Suite Key</a> — one key for every GiroVagabondo app. Your key is sent to our server once, encrypted with AES-256-GCM, and stored so you can auto-login. Your browser only holds an opaque session token — not the key itself. Sign Out wipes the server-side copy.</p>
             </div>
 
             <div class="fe-row">

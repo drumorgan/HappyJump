@@ -668,14 +668,16 @@ body::before {
   margin-bottom: 0.85rem;
 }
 
-#api-form {
+#api-form,
+#fe-sign-in-form {
   display: flex;
   gap: 0.5rem;
   margin-bottom: 0.5rem;
 }
 
 #api-key,
-#api-key-top {
+#api-key-top,
+#fe-sign-in-key {
   flex: 1;
   padding: 0.75rem 1rem;
   background: var(--midnight);
@@ -688,12 +690,14 @@ body::before {
 }
 
 #api-key::placeholder,
-#api-key-top::placeholder {
+#api-key-top::placeholder,
+#fe-sign-in-key::placeholder {
   color: var(--faint);
 }
 
 #api-key:focus,
-#api-key-top:focus {
+#api-key-top:focus,
+#fe-sign-in-key:focus {
   outline: none;
   border-color: var(--gold);
 }
