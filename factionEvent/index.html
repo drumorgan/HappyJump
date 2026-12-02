@@ -126,7 +126,7 @@
               </select>
             </label>
 
-            <p class="key-note" id="ce-attacks-help" style="display:none">Attack events show three columns per player: <strong># Attacks</strong>, <strong>Respect Gained</strong> (default sort) and <strong>Avg Respect / Attack</strong>, plus the single best-respect hit. Requires every participant's Custom Key to include the <code>attacks</code> scope — anyone without it stays at 0 until they re-mint.</p>
+            <p class="key-note" id="ce-attacks-help" style="display:none">Attack events show three columns per player: <strong># Attacks</strong>, <strong>Respect Gained</strong> (default sort) and <strong>Avg Respect / Attack</strong>, plus the single best-respect hit. Every participant needs to be signed in with the <a href="https://girovagabondo.com/#suite-key" target="_blank" rel="noopener">GiroVagabondo Suite Key</a> (it includes <code>attacks</code>) — anyone on an older key stays at 0 until they sign in with it.</p>
 
             <p class="key-note" id="ce-blood-help" style="display:none">Blood-bag events show four columns per player: <strong>Fills</strong> (empty bags filled, your stock or armory), <strong>Uses (good type)</strong> (filled bag consumed, life increased), <strong>Uses (wrong type)</strong> (filled bag consumed, sent to hospital) and <strong>Total</strong> (default sort). Counts both personal stock and faction-armory activity.</p>
 
@@ -356,7 +356,7 @@
           <p class="form-intro">Paste a Torn API key and run the gateway scanners directly. No data is saved. Add <code>?test=1</code> to the URL to keep this visible.</p>
 
           <label class="fe-label">Torn API key
-            <input type="text" id="tb-api-key" placeholder="Any Torn key (Custom Key for attacks)" autocomplete="off" />
+            <input type="text" id="tb-api-key" placeholder="Any Torn key (Suite Key for attacks)" autocomplete="off" />
           </label>
 
           <div class="fe-row" style="gap:1rem;flex-wrap:wrap">
