@@ -257,6 +257,7 @@ Displays: current package price, package contents, Xanax/Ecstasy OD payout amoun
 | `admin-scan-partner-payments` | Admin | Scan Giro's log for Send Money to partners; auto-record "commission" sends |
 | `admin-record-partner-payment` | Admin | Count an unmatched send as a commission payment |
 | `admin-check-package-trade` | Admin | Before Mark Purchased on La Bella Vita: total money received from the player in Giro's log vs cash due |
+| `relay-email`            | `x-registry-secret` | Sends an email for Bounty Hunter (daily payout summary) via this project's SMTP. Recipient is always `NOTIFY_EMAIL`; callers can't choose it |
 
 ## Torn API Integration
 
