@@ -299,7 +299,7 @@ async function syncClientStats(supabase: any, tornId: string, extraFields?: Reco
 
 // ── Email notifications ─────────────────────────────────────────────
 
-async function sendNotificationEmail(subject: string, body: string) {
+async function sendNotificationEmail(subject: string, body: string, footer = 'Happy Jump Insurance — Giro Vagabondo'): Promise<{ ok: boolean; error?: string }> {
   const host = Deno.env.get('SMTP_HOST');
   const user = Deno.env.get('SMTP_USER');
   const pass = Deno.env.get('SMTP_PASS');
@@ -309,7 +309,7 @@ async function sendNotificationEmail(subject: string, body: string) {
 
   if (!host || !user || !pass || !notify) {
     console.error('[EMAIL] Missing SMTP env vars — host:', !!host, 'user:', !!user, 'pass:', !!pass, 'notify:', !!notify);
-    return;
+    return { ok: false, error: 'SMTP secrets missing on Happy Jump' };
   }
 
   // Convert newline-separated body to HTML paragraphs
@@ -322,7 +322,7 @@ async function sendNotificationEmail(subject: string, body: string) {
 <div style="font-family: -apple-system, sans-serif; font-size: 14px; color: #222; max-width: 500px;">
   ${htmlBody}
   <hr style="border:none; border-top:1px solid #ddd; margin:16px 0 8px;">
-  <p style="margin:0; font-size:12px; color:#999;">Happy Jump Insurance — Giro Vagabondo</p>
+  <p style="margin:0; font-size:12px; color:#999;">${footer}</p>
 </div>`.trim();
 
   try {
@@ -344,9 +344,33 @@ async function sendNotificationEmail(subject: string, body: string) {
 
     await client.close();
     console.log('[EMAIL] Sent successfully');
+    return { ok: true };
   } catch (e) {
     console.error('[EMAIL] Send failed:', e?.message || e);
+    return { ok: false, error: String(e?.message || e) };
   }
+}
+
+// ── Email relay for other Suite apps (Bounty Hunter) ────────────────────
+// Bounty Hunter has no SMTP setup of its own; it asks Happy Jump to send its
+// daily payout summary. Auth: x-registry-secret = PAYMENT_REGISTRY_SECRET
+// (already shared by both projects for the payment registry). The recipient
+// is ALWAYS NOTIFY_EMAIL — callers can't choose it, so a leaked secret can
+// only ever email the operator.
+async function handleRelayEmail(req: Request, body: any) {
+  const secret = Deno.env.get('PAYMENT_REGISTRY_SECRET');
+  if (!secret) return json({ ok: false, error: 'PAYMENT_REGISTRY_SECRET not set on Happy Jump' }, 503);
+  const given = req.headers.get('x-registry-secret') || '';
+  const a = await sha256Base64(given), b = await sha256Base64(secret);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  if (diff !== 0) return json({ ok: false, error: 'unauthorized' }, 401);
+  if (body?.app !== 'bountyhunter') return json({ ok: false, error: 'unknown app' }, 400);
+  const subject = String(body?.subject ?? '').slice(0, 200);
+  const text = String(body?.body ?? '').slice(0, 20000);
+  if (!subject || !text) return json({ ok: false, error: 'subject and body required' }, 400);
+  const res = await sendNotificationEmail(subject, text, 'Bounty Hunter — Giro Vagabondo');
+  return json(res, res.ok ? 200 : 502);
 }
 
 function formatMoney(amount: number): string {
@@ -6895,6 +6919,8 @@ serve(async (req) => {
     const action = body.action;
 
     switch (action) {
+      case 'relay-email':
+        return await handleRelayEmail(req, body);
       case 'validate-player':
         return await handleValidatePlayer(body);
       case 'set-api-key':
