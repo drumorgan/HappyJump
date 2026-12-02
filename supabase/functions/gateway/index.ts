@@ -1523,7 +1523,7 @@ async function handleValidatePlayer(body: any) {
   // If events/log check fails, the key doesn't have sufficient permissions
   if (eventsData.error) {
     return json({
-      error: 'Your API key is missing required permissions. Please create a new key with "Events" and "Log" access enabled. Click the "Create a Custom Key" link on the site for a pre-filled setup.',
+      error: 'Your API key is missing required permissions. Sign in again with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key) — it has every permission the Suite apps need.',
     }, 400);
   }
 
@@ -1671,7 +1671,7 @@ async function handleSetApiKey(body: any) {
   if (basic.error) return json({ error: `Torn API: ${basic.error.error}` }, 400);
   if (events.error) {
     return json({
-      error: 'Your API key is missing required permissions. Please create a new key with "Events" and "Log" access enabled.',
+      error: 'Your API key is missing required permissions. Sign in again with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key).',
     }, 400);
   }
 
@@ -4346,7 +4346,7 @@ async function handleVerifyPayment(body: any) {
       detail: skippedForBountyHunter.length > 0
         ? `Found ${skippedForBountyHunter.length} send(s) to Giro, but they were already counted as Bounty Hunter deposits (${skippedForBountyHunter.join(', ')}). Send the Happy Jump payment separately.`
         : allEntries.length === 0
-        ? `Your Torn API returned 0 events/log entries ${diag}. This usually means your API key is missing "Log" permissions. Try creating a new key with the link on the home page.`
+        ? `Your Torn API returned 0 events/log entries ${diag}. This usually means your API key is missing "Log" permissions. Sign in again with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key).`
         : `Could not find any payment to Giro in ${allEntries.length} recent entries. If you just sent the money, wait a moment and try again.`,
       debug_entries: debugEntries,
       registry_note: registryNote,
@@ -5009,7 +5009,7 @@ async function handleCreateFactionEvent(body: any) {
   );
   if (event_type === 'attacks' && seedScan.skipReason === 'scope_error') {
     return json({
-      error: "Your API key doesn't have Attacks access. Re-sign in with a Custom Key that includes the 'attacks' scope, then try again.",
+      error: "Your API key doesn't have Attacks access. Sign in again with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key), then try again.",
       torn_error_code: 16,
     }, 400);
   }
@@ -5862,7 +5862,7 @@ async function handleJoinFactionEvent(body: any) {
   const scan = await runEventScanner(api_key, event, tornId, fromSec, untilSec);
   if (scan.skipReason === 'scope_error') {
     return json({
-      error: "Your API key doesn't have Attacks access. Re-sign in with a Custom Key that includes the 'attacks' scope, then try joining again.",
+      error: "Your API key doesn't have Attacks access. Sign in again with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key), then try joining again.",
       torn_error_code: 16,
     }, 400);
   }
@@ -6034,7 +6034,7 @@ async function handleAdminRescrapeParticipant(req: Request, body: any) {
   const scan = await runEventScanner(apiKey, event, participant.torn_id, fromSec, untilSec);
   if (scan.skipReason === 'scope_error') {
     return json({
-      error: "Participant's key doesn't have Attacks access — count left unchanged. They need to re-sign in with a Custom Key that includes 'attacks'.",
+      error: "Participant's key doesn't have Attacks access — count left unchanged. They need to sign in again with the GiroVagabondo Suite Key.",
       torn_error_code: 16,
     }, 503);
   }
@@ -6359,7 +6359,7 @@ async function handleScrapeNextPending(req: Request, body: any) {
     return await respondWithRemaining(supabase, event_id, {
       status: 'transient_error',
       participant: row,
-      message: 'Key missing attacks scope — count left unchanged. Ask the participant to re-sign in with a wider Custom Key.',
+      message: 'Key missing attacks scope — count left unchanged. Ask the participant to sign in again with the GiroVagabondo Suite Key.',
       torn_error_code: 16,
     });
   }
@@ -6454,7 +6454,7 @@ async function handleRefreshFactionEventParticipant(body: any) {
   const scan = await runEventScanner(api_key, event, tornId, fromSec, untilSec);
   if (scan.skipReason === 'scope_error') {
     return json({
-      error: "Your API key doesn't have Attacks access. Re-sign in with a Custom Key that includes the 'attacks' scope, then refresh again.",
+      error: "Your API key doesn't have Attacks access. Sign in again with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key), then refresh again.",
       torn_error_code: 16,
     }, 400);
   }
@@ -6793,7 +6793,7 @@ async function handleFeTestCountAttacks(body: any) {
       player: { name: identData.name, id: String(identData.player_id) },
       torn_error: data.error,
       hint: data.error.code === 16
-        ? 'Your API key does not have Attacks access. Mint a Custom Key on Torn with at least "attacks" enabled to use this metric.'
+        ? 'Your API key does not have Attacks access. Sign in again with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key) to use this metric.'
         : null,
     });
   }
