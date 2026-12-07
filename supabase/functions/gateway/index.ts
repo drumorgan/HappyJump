@@ -2016,6 +2016,101 @@ async function resolveReferral(
   return { partnerId, share: Number(partner.margin_share), attachNow };
 }
 
+// ── quote ────────────────────────────────────────────────────────────────
+// Price preview for the GiroVagabondo Suite (Torn PDA userscript) so a player
+// can choose and buy a policy without leaving Torn. Read-only: creates
+// nothing. MIRRORS the pricing in handleCreateTransaction (live Torn item
+// prices via the caller's key, tier margin from clean history, per-product
+// liability, availability, partner credit). If you change pricing there,
+// change it here too. create-transaction still recomputes and is the only
+// source of truth for what's owed; this is a preview.
+// Auth: { key } (raw Torn key) or a Happy Jump session, like report-od.
+async function handleQuote(body: any) {
+  const resolved = await resolveApiKey(body);
+  if (resolved instanceof Response) return resolved;
+  const apiKey = resolved.key;
+
+  const identRes = await fetch(`${TORN_API}/user/?selections=basic,profile&key=${apiKey}`);
+  const ident = await identRes.json().catch(() => null);
+  if (!ident || ident.error) return json({ error: `Torn API: ${ident?.error?.error || 'no reply'}` }, 400);
+  const tornId = String(ident.player_id);
+
+  const supabase = serviceClient();
+  const [{ data: config, error: configErr }, { data: client }, { count: activeCount }, { data: history }, { data: buyerPartner }] = await Promise.all([
+    supabase.from('config').select('*').single(),
+    supabase.from('clients').select('is_blocked, famiglia_permanent').eq('torn_id', tornId).maybeSingle(),
+    supabase.from('transactions').select('id', { count: 'exact', head: true }).eq('torn_id', tornId).in('status', ['requested', 'purchased']),
+    supabase.from('transactions').select('status, created_at').eq('torn_id', tornId).in('status', ['closed_clean', 'od_xanax', 'od_ecstasy', 'payout_sent']),
+    supabase.from('partners').select('torn_id').eq('torn_id', tornId).maybeSingle(),
+  ]);
+  if (configErr || !config) return json({ error: 'Failed to load config' }, 500);
+
+  const live = await fetchLiveItemPrices(apiKey);
+  const xanaxPrice = live ? live.xanax : Number(config.xanax_price);
+  const edvdPrice = live ? live.edvd : Number(config.edvd_price);
+  const ecstasyPrice = live ? live.ecstasy : Number(config.ecstasy_price);
+  const rehabBonus = Number(config.rehab_bonus);
+  const reserve = Number(config.current_reserve);
+  const packageCost = 4 * xanaxPrice + 5 * edvdPrice + ecstasyPrice;
+  const xanaxPayout = 4 * xanaxPrice + rehabBonus;
+  const ecstasyPayout = packageCost + rehabBonus;
+
+  const cleanCount = computeCleanCount(history || []);
+  const famiglia = client?.famiglia_permanent === true;
+  let tier = 'new';
+  let tierMargin = Number(config.margin_new);
+  if (famiglia || cleanCount >= 5) { tier = 'legend'; tierMargin = Number(config.margin_legend); }
+  else if (cleanCount >= 3) { tier = 'road'; tierMargin = Number(config.margin_road); }
+  else if (cleanCount >= 1) { tier = 'safe'; tierMargin = Number(config.margin_safe); }
+
+  let creditBalance = 0;
+  if (buyerPartner) {
+    const bal = await partnerBalance(supabase, tornId);
+    if (bal && bal.balance > 0) creditBalance = bal.balance;
+  }
+
+  const xanOd = Number(config.xanax_od_pct);
+  const pXanOd = 1 - Math.pow(1 - xanOd, 4);
+  const pEcsOd = Math.pow(1 - xanOd, 4) * Number(config.ecstasy_od_pct);
+  const products: Record<string, any> = {};
+  for (const productType of ['package', 'insurance', 'ecstasy_only', 'xanax_only']) {
+    let liability: number;
+    let xp = xanaxPayout;
+    let ep = ecstasyPayout;
+    if (productType === 'ecstasy_only') { liability = Number(config.ecstasy_od_pct) * ecstasyPayout; xp = 0; }
+    else if (productType === 'xanax_only') { liability = pXanOd * xanaxPayout; ep = 0; }
+    else liability = pXanOd * xanaxPayout + pEcsOd * ecstasyPayout;
+    const isInsuranceType = productType !== 'package';
+    const trueCost = isInsuranceType ? liability : packageCost + liability;
+    const price = Math.round(trueCost / (1 - tierMargin));
+    const lock = productType === 'xanax_only' ? xanaxPayout : ecstasyPayout;
+    const credit = Math.min(creditBalance, price);
+    products[productType] = {
+      price,
+      xanax_payout: xp,
+      ecstasy_payout: ep,
+      available: Math.max(0, Math.floor(reserve / lock)),
+      credit,
+      cash_due: price - credit,
+    };
+  }
+
+  return json({
+    torn_id: tornId,
+    torn_name: ident.name,
+    torn_faction: ident.faction?.faction_name || '',
+    torn_level: ident.level ?? null,
+    tier,
+    clean_count: cleanCount,
+    blocked: client?.is_blocked === true,
+    has_active_deal: (activeCount || 0) > 0,
+    prices_source: live ? 'live' : 'config',
+    rehab_bonus: rehabBonus,
+    operator: { name: 'GiroVagabondo', torn_id: 3667375 },
+    products,
+  });
+}
+
 async function handleCreateTransaction(body: any) {
   console.log('[create-transaction] Handler called for', body.torn_name, body.torn_id);
   const { torn_id, torn_name, torn_faction, torn_level } = body;
@@ -6937,6 +7032,8 @@ serve(async (req) => {
         return await handleFeRevokeSession(body);
       case 'torn-proxy':
         return await handleTornProxy(body);
+      case 'quote':
+        return await handleQuote(body);
       case 'create-transaction':
         return await handleCreateTransaction(body);
       case 'get-player-transactions':
