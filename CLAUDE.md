@@ -233,6 +233,7 @@ Displays: current package price, package contents, Xanax/Ecstasy OD payout amoun
 | `torn-proxy`             | None     | Proxy arbitrary Torn API calls           |
 | `create-transaction`     | None     | Create a new purchase request            |
 | `get-player-transactions`| None     | Fetch a player's transaction history     |
+| `quote`                  | Key or session | Read-only price preview for all four products (tier, live prices, availability, partner credit) for the GiroVagabondo Suite's buy sheet in Torn PDA. **Mirrors `create-transaction`'s pricing: change both together.** create-transaction stays the source of truth for what's owed |
 | `get-availability`       | None     | Check package availability               |
 | `admin-update-status`    | Admin    | Update transaction status, manage reserves, sync client stats |
 | `update-config`          | Admin    | Update operator config (requires Supabase Auth session) |
