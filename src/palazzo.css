@@ -1431,3 +1431,9 @@ body::before {
   gap: 0.5rem 1rem;
   margin-top: 0.75rem;
 }
+
+/* Pointer to the GiroVagabondo Suite (Torn PDA script), 2026-12-08 */
+.pda-pointer { margin: 10px auto 0; font-size: 0.85rem; text-align: center; }
+.pda-pointer a { color: #c9a84c; text-decoration: none; border-bottom: 1px solid rgba(201,168,76,0.45); }
+.pda-pointer a:hover { border-bottom-color: #c9a84c; }
+.crosslink-pda { color: #c9a84c; }
