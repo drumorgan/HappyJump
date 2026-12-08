@@ -186,6 +186,64 @@ async function resolveApiKey(body: any): Promise<{ key: string; torn_id: string 
 // Same shape as resolveApiKey, but backed by the Faction Events secrets
 // table. A session minted via fe-set-api-key cannot authorize Happy Jump
 // actions and vice versa.
+// GiroVagabondo Suite (Torn PDA) sends the player's raw key instead of an FE
+// session. Ask Torn who it is (basic,profile) and, the first time we see a
+// player whose key can read the log, store the key encrypted in
+// faction_event_player_secrets so the website's sweep keeps their counts
+// fresh and faction auto-add finds them (Dru, 2026-12-08). Never overwrites
+// an existing row: a website sign-in keeps its session and its key. Keys
+// without log access are not stored: the sweep would treat a scope error
+// as permanent and drop the player from every leaderboard.
+async function feIdentityFromRawKey(apiKey: string): Promise<{ key: string; torn_id: string; ident: any } | Response> {
+  let ident: any;
+  try {
+    const r = await fetch(`${TORN_API}/user/?selections=basic,profile&key=${encodeURIComponent(apiKey)}`);
+    ident = await r.json();
+  } catch (_) {
+    return json({ error: 'Could not reach Torn to check your key. Try again in a minute.' }, 502);
+  }
+  if (!ident || ident.error || !ident.player_id) {
+    return json({ error: `Torn API: ${ident?.error?.error || 'no player id'}`, torn_error_code: ident?.error?.code }, 400);
+  }
+  return { key: apiKey, torn_id: String(ident.player_id), ident };
+}
+
+async function storePdaFeSecret(supabase: any, apiKey: string, ident: any): Promise<string> {
+  try {
+    const tornPlayerId = Number(ident.player_id);
+    const { data: existing } = await supabase
+      .from('faction_event_player_secrets')
+      .select('torn_player_id')
+      .eq('torn_player_id', tornPlayerId)
+      .maybeSingle();
+    if (existing) return 'exists';
+    const logRes = await fetch(`${TORN_API}/user/?selections=log&limit=1&key=${encodeURIComponent(apiKey)}`);
+    const logCheck = await logRes.json();
+    if (logCheck?.error) return 'no_log_access';
+    const encrypted = await encryptApiKey(apiKey);
+    if (!encrypted) return 'no_encryption';
+    const factionIdRaw = Number(ident.faction?.faction_id);
+    const nowIso = new Date().toISOString();
+    const { error } = await supabase.from('faction_event_player_secrets').insert({
+      torn_player_id: tornPlayerId,
+      api_key_enc: encrypted.ciphertext,
+      api_key_iv: encrypted.iv,
+      // Unusable random hash: this row has no website session until the
+      // player signs in there (which replaces it with a real one).
+      session_token_hash: await sha256Base64(randomTokenBase64(32)),
+      failed_attempts: 0,
+      updated_at: nowIso,
+      last_login_at: nowIso,
+      torn_name: ident.name ? String(ident.name) : null,
+      torn_faction_id: Number.isFinite(factionIdRaw) && factionIdRaw > 0 ? factionIdRaw : null,
+      torn_faction_name: ident.faction?.faction_name ? String(ident.faction.faction_name) : null,
+    });
+    return error ? 'insert_failed: ' + error.message : 'stored';
+  } catch (e) {
+    return 'error: ' + String((e as Error)?.message || e);
+  }
+}
+
 async function resolveFactionEventApiKey(body: any): Promise<{ key: string; torn_id: string } | Response> {
   const direct = body.key || body.api_key;
   if (direct) return { key: direct, torn_id: '' };
@@ -5047,10 +5105,24 @@ async function handleCreateFactionEvent(body: any) {
   // own API key to seed their initial participant row. Direct `{ key: ... }`
   // bodies are NOT honored here: there is no session row to anchor the
   // creator on, so creator-only edits would never work afterward.
-  if (!body.player_id || !body.session_token) {
-    return json({ error: 'Sign in required to create an event' }, 401);
+  // Raw key path: GiroVagabondo Suite in Torn PDA. Torn tells us who the
+  // creator is, and their key is stored (feIdentityFromRawKey /
+  // storePdaFeSecret) so creator_torn_id stays editable from the website
+  // after a later sign-in there.
+  const rawKey = !body.session_token ? (body.key || body.api_key) : null;
+  let resolved: { key: string; torn_id: string } | Response;
+  let pdaKeyStored: string | null = null;
+  if (rawKey) {
+    const who = await feIdentityFromRawKey(String(rawKey));
+    if (who instanceof Response) return who;
+    pdaKeyStored = await storePdaFeSecret(serviceClient(), who.key, who.ident);
+    resolved = { key: who.key, torn_id: who.torn_id };
+  } else {
+    if (!body.player_id || !body.session_token) {
+      return json({ error: 'Sign in required to create an event' }, 401);
+    }
+    resolved = await resolveFactionEventApiKey(body);
   }
-  const resolved = await resolveFactionEventApiKey(body);
   if (resolved instanceof Response) return resolved;
   const api_key = resolved.key;
   const creatorTornId = String(resolved.torn_id || '');
@@ -5242,7 +5314,7 @@ async function handleCreateFactionEvent(body: any) {
     }
   }
 
-  return json({ event: eventRow, participant: participantRow, auto_added: autoAdded });
+  return json({ event: eventRow, participant: participantRow, auto_added: autoAdded, pda_key_stored: pdaKeyStored });
 }
 
 async function handleGetFactionEvent(body: any) {
@@ -5361,18 +5433,15 @@ async function handleListFactionEvents(req: Request, body: any) {
   const resolved = await resolveFactionEventApiKey(body);
   if (resolved instanceof Response) return resolved;
   let tornId = String(resolved.torn_id || '');
+  let factionName: string | null = null;
   if (!tornId && resolved.key) {
     // Direct key (the GiroVagabondo Suite in Torn PDA sends the player's raw
     // key, no FE session): ask Torn whose key it is. Only that player's events
-    // are returned, so a key can't list someone else's. Key is not stored.
-    try {
-      const r = await fetch(`${TORN_API}/user/?selections=basic&key=${encodeURIComponent(resolved.key)}`);
-      const d = await r.json();
-      if (d && d.player_id) tornId = String(d.player_id);
-      else if (d && d.error) return json({ error: `Torn API: ${d.error.error}`, torn_error_code: d.error.code }, 400);
-    } catch (_) {
-      return json({ error: 'Could not reach Torn to check your key. Try again in a minute.' }, 502);
-    }
+    // are returned, so a key can't list someone else's. Key is not stored here.
+    const who = await feIdentityFromRawKey(String(resolved.key));
+    if (who instanceof Response) return who;
+    tornId = who.torn_id;
+    factionName = who.ident?.faction?.faction_name ? String(who.ident.faction.faction_name) : null;
   }
   if (!tornId) {
     return json({ events: [], scope: 'anonymous' });
@@ -5399,7 +5468,32 @@ async function handleListFactionEvents(req: Request, body: any) {
 
   const { data, error } = await query;
   if (error) return json({ error: error.message }, 500);
-  return json({ events: data || [], scope: 'user' });
+
+  // Raw-key callers (Torn PDA) also get events their faction is running that
+  // they haven't joined yet (not ended), so they can join without a share
+  // link. Matched on the faction name stored on participant rows.
+  let joinable: any[] = [];
+  if (factionName) {
+    const { data: mates } = await supabase
+      .from('faction_event_participants')
+      .select('event_id')
+      .eq('torn_faction', factionName)
+      .limit(500);
+    const mine = new Set(partEventIds.map(String));
+    const ids = Array.from(new Set((mates || []).map((r: any) => String(r.event_id)))).filter((id) => !mine.has(id));
+    if (ids.length > 0) {
+      const { data: evs } = await supabase
+        .from('faction_events')
+        .select(baseSelect)
+        .in('id', ids.slice(0, 100))
+        .gt('ends_at', new Date().toISOString())
+        .neq('creator_torn_id', tornId)
+        .order('starts_at', { ascending: true })
+        .limit(20);
+      joinable = evs || [];
+    }
+  }
+  return json({ events: data || [], joinable, scope: 'user' });
 }
 
 // Creator-only patch of an event's title / drug / window. Authorized via
@@ -5988,6 +6082,10 @@ async function handleJoinFactionEvent(body: any) {
   const tornName = String(identData.name || '');
   const tornFaction = identData.faction?.faction_name ? String(identData.faction.faction_name) : null;
 
+  // Raw key (GiroVagabondo Suite in Torn PDA): keep the key so the sweep
+  // keeps this player's count fresh. No-op when they already have a row.
+  const pdaKeyStored = !resolved.torn_id ? await storePdaFeSecret(supabase, api_key, identData) : null;
+
   // Run the count over [personal_start, min(now, personal_start + duration)].
   const { fromSec, untilSec } = participantCountWindow(event, clampedStartIso);
   const scan = await runEventScanner(api_key, event, tornId, fromSec, untilSec);
@@ -6030,6 +6128,7 @@ async function handleJoinFactionEvent(body: any) {
     participant: upserted,
     count: scan.count,
     event,
+    pda_key_stored: pdaKeyStored,
   });
 }
 
