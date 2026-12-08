@@ -246,7 +246,7 @@ Displays: current package price, package contents, Xanax/Ecstasy OD payout amoun
 | `refresh-faction-event`  | Key or FE session | Re-run the count for the calling user |
 | `refresh-stale-participants` | None | Background sweep — refreshes up to 15 stale rows using each participant's stored key |
 | `get-faction-event`      | None     | Fetch event + leaderboard |
-| `list-faction-events`    | None     | Recent events for the picker view |
+| `list-faction-events`    | None / FE session / key | Events the caller created or is in (empty when anonymous). A raw `{ key }` (the GiroVagabondo Suite in Torn PDA) is resolved to a Torn ID via `user/basic`; the key is not stored |
 | `list-fe-factions`       | None (FE auth optional) | Distinct factions among FE-signed-in users with member counts; flags caller's own faction |
 | `fetch-torn-event-start` | Key or FE session | Best-effort autofill of personal start from Torn calendar |
 | `partner-signup`         | Key or session | Become a referral partner (self-serve) |
