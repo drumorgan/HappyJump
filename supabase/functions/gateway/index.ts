@@ -5360,9 +5360,21 @@ async function handleListFactionEvents(req: Request, body: any) {
 
   const resolved = await resolveFactionEventApiKey(body);
   if (resolved instanceof Response) return resolved;
-  const tornId = String(resolved.torn_id || '');
+  let tornId = String(resolved.torn_id || '');
+  if (!tornId && resolved.key) {
+    // Direct key (the GiroVagabondo Suite in Torn PDA sends the player's raw
+    // key, no FE session): ask Torn whose key it is. Only that player's events
+    // are returned, so a key can't list someone else's. Key is not stored.
+    try {
+      const r = await fetch(`${TORN_API}/user/?selections=basic&key=${encodeURIComponent(resolved.key)}`);
+      const d = await r.json();
+      if (d && d.player_id) tornId = String(d.player_id);
+      else if (d && d.error) return json({ error: `Torn API: ${d.error.error}`, torn_error_code: d.error.code }, 400);
+    } catch (_) {
+      return json({ error: 'Could not reach Torn to check your key. Try again in a minute.' }, 502);
+    }
+  }
   if (!tornId) {
-    // Direct-key path can't be tied to a creator/participant — return empty.
     return json({ events: [], scope: 'anonymous' });
   }
 
