@@ -272,3 +272,35 @@ export function isValidTransition(currentStatus, newStatus) {
   const allowed = VALID_TRANSITIONS[currentStatus];
   return allowed ? allowed.includes(newStatus) : false;
 }
+
+// Match cash sends from the operator's log to unpaid OD payouts. Auto-settles
+// only a Send Money to that client, after the OD, of at least the amount due
+// and at most 10% over it (or any larger send whose message says "payout" or
+// "happy jump"). Commission and bounty sends never count. Everything else is
+// returned as `possible` for a one-tap confirm. Mirrored in the gateway.
+export function matchPayoutSends(ods, sends) {
+  const used = new Set();
+  const settled = [];
+  const possible = [];
+  const pool = [...sends].sort((a, b) => a.ts - b.ts);
+  for (const od of [...ods].sort((a, b) => a.od_ts - b.od_ts)) {
+    const due = Number(od.payout_amount || 0);
+    const mine = pool.filter((s) => !used.has(s.log_id)
+      && String(s.receiver) === String(od.torn_id) && s.ts >= od.od_ts && s.amount > 0);
+    const auto = od.ambiguous || due <= 0 ? undefined : mine.find((s) => {
+      const msg = String(s.message || '').toLowerCase();
+      if (s.kind !== 'send' || s.amount < due) return false;
+      if (msg.includes('commission') || msg.includes('bounty')) return false;
+      return s.amount <= due * 1.1 || /happy\s*jump|payout/.test(msg);
+    });
+    if (auto) {
+      used.add(auto.log_id);
+      settled.push({ txn_id: od.id, send: auto });
+    } else {
+      possible.push({ txn_id: od.id, sends: mine });
+    }
+  }
+  // A send claimed by a later policy must not still be offered on an earlier one.
+  for (const p of possible) p.sends = p.sends.filter((s) => !used.has(s.log_id));
+  return { settled, possible };
+}

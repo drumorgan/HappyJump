@@ -2493,6 +2493,10 @@ async function handleGetAvailability() {
 
   // Auto-close any expired transactions first (releases reserve)
   await autoCloseExpired(supabase);
+  // Runs after the response so a Torn log scan never slows the storefront.
+  const payoutCheck = confirmPayoutsInBackground(supabase);
+  const runtime = (globalThis as any).EdgeRuntime;
+  if (runtime?.waitUntil) runtime.waitUntil(payoutCheck); else await payoutCheck;
 
   const { data: config, error: configErr } = await supabase
     .from('config')
@@ -4141,6 +4145,199 @@ async function handleAdminCheckPackageTrade(req: Request, body: any) {
       : `No money from ${txn.torn_name} found in your log since the request. ${formatMoney(due)} is due.`)
       + (bountyHunter.length ? ` Ignored ${bountyHunter.length} transfer(s) already counted as Bounty Hunter deposits.` : ''),
   });
+}
+
+// ── OD payout confirmation ───────────────────────────────────────────
+// Match cash sends from the operator's log to unpaid OD payouts. Auto-settles
+// only a Send Money to that client, after the OD, of at least the amount due
+// and at most 10% over it (or any larger send whose message says "payout" or
+// "happy jump"). Commission and bounty sends never count. Everything else is
+// returned as `possible` for a one-tap confirm. Mirrored in src/logic.js (tested there).
+function matchPayoutSends(ods: any[], sends: any[]): { settled: any[]; possible: any[] } {
+  const used = new Set<string>();
+  const settled: any[] = [];
+  const possible: any[] = [];
+  const pool = [...sends].sort((a, b) => a.ts - b.ts);
+  for (const od of [...ods].sort((a, b) => a.od_ts - b.od_ts)) {
+    const due = Number(od.payout_amount || 0);
+    const mine = pool.filter((s) => !used.has(s.log_id)
+      && String(s.receiver) === String(od.torn_id) && s.ts >= od.od_ts && s.amount > 0);
+    const auto = od.ambiguous || due <= 0 ? undefined : mine.find((s) => {
+      const msg = String(s.message || '').toLowerCase();
+      if (s.kind !== 'send' || s.amount < due) return false;
+      if (msg.includes('commission') || msg.includes('bounty')) return false;
+      return s.amount <= due * 1.1 || /happy\s*jump|payout/.test(msg);
+    });
+    if (auto) {
+      used.add(auto.log_id);
+      settled.push({ txn_id: od.id, send: auto });
+    } else {
+      possible.push({ txn_id: od.id, sends: mine });
+    }
+  }
+  // A send claimed by a later policy must not still be offered on an earlier one.
+  for (const p of possible) p.sends = p.sends.filter((s: any) => !used.has(s.log_id));
+  return { settled, possible };
+}
+
+// Mark one OD policy paid. The update is conditional on the row still being in
+// an OD state, so the reserve moves exactly once even if two scans race.
+async function settlePayout(supabase: any, txn: any, send: any): Promise<boolean> {
+  const updates: Record<string, unknown> = {
+    status: 'payout_sent', closed_at: new Date().toISOString(), payout_log_id: send.log_id,
+  };
+  // Same backstop as admin-update-status for rows with no recorded payment.
+  const backfill = Number(txn.amount_paid || 0) === 0 ? cashDue(txn) : 0;
+  if (backfill > 0) updates.amount_paid = backfill;
+
+  const { data: rows, error } = await supabase
+    .from('transactions')
+    .update(updates)
+    .eq('id', txn.id)
+    .in('status', ['od_xanax', 'od_ecstasy'])
+    .select('id');
+  if (error) throw new Error(error.message);
+  if (!rows || rows.length === 0) return false;
+
+  await adjustReserve(supabase, reserveLockFor(txn) - Number(txn.payout_amount || 0) + backfill);
+  await syncClientStats(supabase, String(txn.torn_id));
+  const label = txn.torn_name ? `${txn.torn_name} [${txn.torn_id}]` : txn.torn_id;
+  await sendNotificationEmail(`Happy Jump — Payout Confirmed — ${label}`, [
+    `Your cash payout was found in your Torn log and the policy was marked paid.`,
+    ``,
+    `Player: ${label}`,
+    `Payout due: ${formatMoney(Number(txn.payout_amount || 0))}`,
+    `Cash sent: ${formatMoney(send.amount)}`,
+    `Transaction ID: ${txn.id}`,
+  ].join('\n'));
+  return true;
+}
+
+// Find unpaid ODs, read the operator's log since the earliest one, and settle
+// those with a matching cash send. `confirm` = { txn_id, log_id } settles one
+// specific send the operator picked; it is still re-read from the log.
+async function confirmPayouts(supabase: any, confirm?: { txn_id: string; log_id: string }) {
+  const result = { settled: [] as any[], possible: [] as any[], scanned: 0, error: null as string | null };
+  const { data: ods, error } = await supabase
+    .from('transactions')
+    .select('id, torn_id, torn_name, status, payout_amount, xanax_payout, ecstasy_payout, suggested_price, credit_applied, amount_paid, od_event_timestamp, purchased_at, created_at, payout_log_id')
+    .in('status', ['od_xanax', 'od_ecstasy']);
+  if (error) return { ...result, error: `${error.message} (has migration 022 been run?)` };
+  if (!ods || ods.length === 0) return result;
+
+  const op = await getOperatorKey(supabase);
+  if (!op) return { ...result, error: 'No operator Torn key saved, so payouts cannot be checked. Add one in the Partners tab.' };
+
+  for (const t of ods) {
+    t.od_ts = Number(t.od_event_timestamp) || Math.floor(new Date(t.purchased_at || t.created_at).getTime() / 1000);
+  }
+  const clientIds = [...new Set(ods.map((t: any) => String(t.torn_id)))];
+  const [claimedRes, commissionRes, manualRes] = await Promise.all([
+    supabase.from('transactions').select('payout_log_id').in('torn_id', clientIds).not('payout_log_id', 'is', null),
+    supabase.from('partner_payments').select('log_id').in('partner_torn_id', clientIds).not('log_id', 'is', null),
+    supabase.from('transactions').select('torn_id, closed_at').in('torn_id', clientIds).eq('status', 'payout_sent').is('payout_log_id', null),
+  ]);
+  const readErr = claimedRes.error || commissionRes.error || manualRes.error;
+  if (readErr) return { ...result, error: readErr.message };
+  const taken = new Set([
+    ...(claimedRes.data || []).map((r: any) => String(r.payout_log_id)),
+    ...(commissionRes.data || []).map((r: any) => String(r.log_id)),
+  ]);
+  // If this client also had a payout cleared by hand after this OD, we can't
+  // tell which send paid which policy: suggest, don't settle.
+  for (const t of ods) {
+    t.ambiguous = (manualRes.data || []).some((m: any) => String(m.torn_id) === String(t.torn_id)
+      && new Date(m.closed_at).getTime() / 1000 >= t.od_ts);
+  }
+
+  const ids = new Set(clientIds);
+  const fromTs = Math.min(...ods.map((t: any) => t.od_ts));
+  const sends: any[] = [];
+  let toParam = '';
+  let complete = false;
+  for (let page = 0; page < 30; page++) {
+    const data = await fetch(`${TORN_API}/user/?selections=log&from=${fromTs}${toParam}&key=${op.key}`)
+      .then((r) => r.json()).catch(() => ({ error: { error: 'network error' } }));
+    if (data.error) {
+      return { ...result, error: `Couldn't read your Torn log: ${data.error.error}` };
+    }
+    const entries = Object.entries(data.log || {}) as [string, any][];
+    result.scanned += entries.length;
+    for (const [logId, e] of entries) {
+      const d = e.data || {};
+      const title = String(e.title || e.log || '').toLowerCase();
+      const isSend = title.includes('money send') || title.includes('money transfer');
+      const isTrade = title.includes('trade') && title.includes('outgoing');
+      const amount = Number(d.money || 0);
+      if ((!isSend && !isTrade) || amount <= 0 || taken.has(String(logId))) continue;
+      const receiver = isSend
+        ? String(d.receiver || '')
+        : String(Object.values(d).find((v) => ids.has(String(v))) || '');
+      if (!ids.has(receiver)) continue;
+      sends.push({
+        log_id: String(logId), receiver, amount, ts: Number(e.timestamp || 0),
+        kind: isSend ? 'send' : 'trade',
+        message: `${JSON.stringify(d)} ${JSON.stringify(e.params || {})}`,
+      });
+    }
+    const oldest = Math.min(...entries.map(([, e]) => e.timestamp || Infinity));
+    if (entries.length === 0 || entries.length < 100 || oldest <= fromTs) { complete = true; break; }
+    toParam = `&to=${oldest - 1}`;
+  }
+
+  const byId = new Map(ods.map((t: any) => [String(t.id), t]));
+  let matches: { settled: any[]; possible: any[] };
+  if (confirm) {
+    const t: any = byId.get(String(confirm.txn_id));
+    const send = t && sends.find((s) => s.log_id === String(confirm.log_id)
+      && s.receiver === String(t.torn_id) && s.ts >= t.od_ts);
+    if (!send) return { ...result, error: 'That send is no longer available for this payout. Refresh and try again.' };
+    matches = { settled: [{ txn_id: t.id, send }], possible: [] };
+  } else {
+    matches = matchPayoutSends(ods, sends);
+  }
+
+  for (const m of matches.settled) {
+    const t: any = byId.get(String(m.txn_id));
+    try {
+      if (await settlePayout(supabase, t, m.send)) {
+        result.settled.push({ txn_id: t.id, torn_name: t.torn_name, amount: m.send.amount });
+      }
+    } catch (e) {
+      console.error(`[confirm-payouts] txn ${t.id}:`, e?.message || e);
+      result.error = `Could not finish marking ${t.torn_name} paid: ${e?.message || e}`;
+    }
+  }
+  result.possible = matches.possible.map((p) => ({
+    txn_id: p.txn_id,
+    sends: p.sends.slice(-5).map((s: any) => ({
+      log_id: s.log_id, amount: s.amount, kind: s.kind, at: new Date(s.ts * 1000).toISOString(),
+    })),
+  }));
+  if (!complete && !result.error) result.error = 'Your log is long; only the newest 3,000 or so entries were checked.';
+  return result;
+}
+
+async function handleAdminConfirmPayouts(req: Request, body: any) {
+  const user = await requireAuth(req);
+  if (!user) return json({ error: 'Not authenticated' }, 401);
+  const confirm = body.txn_id && body.log_id
+    ? { txn_id: String(body.txn_id), log_id: String(body.log_id) } : undefined;
+  return json(await confirmPayouts(serviceClient(), confirm));
+}
+
+// Piggybacks on storefront visits (there is no cron), at most every 10 minutes
+// per isolate. Never lets a failure break the caller.
+let lastPayoutCheck = 0;
+async function confirmPayoutsInBackground(supabase: any) {
+  if (Date.now() - lastPayoutCheck < 10 * 60 * 1000) return;
+  lastPayoutCheck = Date.now();
+  try {
+    const r = await confirmPayouts(supabase);
+    if (r.error) console.error('[confirm-payouts]', r.error);
+  } catch (e) {
+    console.error('[confirm-payouts]', e?.message || e);
+  }
 }
 
 // Admin "Test Key": confirm the operator key works and can read the log.
@@ -7202,6 +7399,8 @@ serve(async (req) => {
         return await handleAdminScanPartnerPayments(req);
       case 'admin-record-partner-payment':
         return await handleAdminRecordPartnerPayment(req, body);
+      case 'admin-confirm-payouts':
+        return await handleAdminConfirmPayouts(req, body);
       case 'admin-check-package-trade':
         return await handleAdminCheckPackageTrade(req, body);
       case 'admin-auto-detect':

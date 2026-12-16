@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient.js';
-import { fetchMarketPrices, updateConfig, adminUpdateStatus, getAvailability, adminUpdateClient, adminRejectAndBlock, testApiAccess, adminCheckEcstasy, adminCheckPayment, adminTestDrugCheck, adminTestOdVerify, adminDetectHappyItems, adminActiveConsumed, adminAutoDetect, adminListPartners, adminUpdatePartner, adminSetOperatorKey, adminTestOperatorKey, adminScanPartnerPayments, adminRecordPartnerPayment, adminCheckPackageTrade } from './api.js';
+import { fetchMarketPrices, updateConfig, adminUpdateStatus, getAvailability, adminUpdateClient, adminRejectAndBlock, testApiAccess, adminCheckEcstasy, adminCheckPayment, adminTestDrugCheck, adminTestOdVerify, adminDetectHappyItems, adminActiveConsumed, adminAutoDetect, adminListPartners, adminUpdatePartner, adminSetOperatorKey, adminTestOperatorKey, adminScanPartnerPayments, adminRecordPartnerPayment, adminCheckPackageTrade, adminConfirmPayouts } from './api.js';
 import { esc, $, getStatusPillClass, formatStatus, showToast as _showToast } from './utils.js';
 
 // --- DOM refs ---
@@ -71,6 +71,80 @@ async function showDashboard() {
   dashboard.classList.remove('hidden');
   await autoCloseExpired();
   await Promise.all([loadStats(), loadTransactions(), loadConfig()]);
+  await checkPayouts();
+}
+
+// --- OD payouts owed ---
+// Banner of unpaid ODs, then a scan of Giro's Torn log that clears the ones
+// already paid in cash. Anything the scan can't match stays listed.
+const payoutsDue = document.getElementById('payouts-due');
+let payoutCheckRunning = false;
+
+async function checkPayouts(confirm) {
+  if (payoutCheckRunning) return;
+  payoutCheckRunning = true;
+  try {
+    let owed = await loadOwed();
+    renderPayoutsDue(owed, { checking: true });
+    if (owed.length === 0) return;
+
+    let res;
+    try {
+      res = await adminConfirmPayouts(confirm?.txnId, confirm?.logId);
+    } catch (err) {
+      res = { settled: [], possible: [], error: err.message };
+    }
+    if (res.settled?.length) {
+      showToast(`Payout confirmed: ${res.settled.map((s) => `${s.torn_name} ${$(s.amount)}`).join(', ')}`, 'success');
+    }
+    // The background check on page load may have cleared rows first, so compare
+    // against the database rather than trusting res.settled alone.
+    const before = owed.length;
+    owed = await loadOwed();
+    if (owed.length !== before) {
+      await Promise.all([loadStats(), loadTransactions(), loadConfig()]);
+    }
+    renderPayoutsDue(owed, res);
+  } catch (err) {
+    showToast('Payout check failed: ' + err.message, 'error');
+  } finally {
+    payoutCheckRunning = false;
+  }
+}
+
+async function loadOwed() {
+  const { data, error } = await supabase
+    .from('transactions')
+    .select('id, torn_id, torn_name, status, payout_amount')
+    .in('status', ['od_xanax', 'od_ecstasy'])
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+function renderPayoutsDue(owed, res) {
+  payoutsDue.classList.toggle('hidden', owed.length === 0);
+  if (owed.length === 0) {
+    payoutsDue.innerHTML = '';
+    return;
+  }
+  const sendsFor = new Map((res.possible || []).map((p) => [String(p.txn_id), p.sends || []]));
+  const total = owed.reduce((sum, t) => sum + Number(t.payout_amount || 0), 0);
+  payoutsDue.innerHTML = `
+    <div class="payouts-due-head">${owed.length} OD payout${owed.length === 1 ? '' : 's'} owed: ${$(total)}</div>
+    <ul>${owed.map((t) => `<li><strong>${esc(t.torn_name)}</strong> [${esc(t.torn_id)}]: ${$(t.payout_amount)} (${t.status === 'od_xanax' ? 'Xanax' : 'Ecstasy'} OD)
+      ${(sendsFor.get(String(t.id)) || []).map((s) => `<div class="payouts-due-send">You sent ${$(s.amount)}${s.kind === 'trade' ? ' in a trade' : ''}, ${esc(new Date(s.at).toLocaleString())}
+        <button class="btn-payout" data-confirm-txn="${esc(t.id)}" data-confirm-log="${esc(s.log_id)}">This was the payout</button></div>`).join('')}
+    </li>`).join('')}</ul>
+    <div class="items-used-msg">${res.checking ? 'Checking your Torn log for cash you already sent…'
+      : res.error ? esc(res.error)
+      : 'No matching cash send found yet. Send the full amount with Send Money, then tap Refresh.'}</div>`;
+  payoutsDue.querySelectorAll('[data-confirm-txn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      btn.disabled = true;
+      checkPayouts({ txnId: btn.dataset.confirmTxn, logId: btn.dataset.confirmLog });
+    });
+  });
 }
 
 // --- Auto-close expired transactions (triggers server-side via gateway) ---
@@ -623,6 +697,7 @@ async function handleAction(txnId, tornId, newStatus, btn, opts = {}) {
 
   showToast(`Transaction updated to ${formatStatus(newStatus)}`, 'success');
   await Promise.all([loadStats(), loadTransactions(), loadConfig()]);
+  await checkPayouts();
 }
 
 async function handleRejectAndBlock(tornId, btn) {
@@ -1370,6 +1445,7 @@ statusFilter.addEventListener('change', loadTransactions);
 refreshBtn.addEventListener('click', async () => {
   await autoCloseExpired();
   await Promise.all([loadStats(), loadTransactions(), loadConfig()]);
+  await checkPayouts();
 });
 
 

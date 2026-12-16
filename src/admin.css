@@ -933,3 +933,28 @@
   }
   .partner-cell { text-align: left; }
 }
+
+/* OD payouts owed banner */
+.payouts-due {
+  background: rgba(255, 107, 129, 0.1);
+  border: 1px solid rgba(255, 107, 129, 0.5);
+  border-radius: 2px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.payouts-due-head {
+  color: #ff6b81;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.payouts-due ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.payouts-due-send {
+  margin: 0.35rem 0;
+  font-size: 0.9rem;
+}

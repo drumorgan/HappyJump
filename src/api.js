@@ -651,3 +651,11 @@ export async function adminCheckPackageTrade(txnId) {
 export async function adminRecordPartnerPayment(send) {
   return gateway('admin-record-partner-payment', send);
 }
+
+/**
+ * Admin: match cash sends in Giro's Torn log to unpaid OD payouts and mark them
+ * paid. Pass txnId + logId to confirm one specific send.
+ */
+export async function adminConfirmPayouts(txnId, logId) {
+  return gateway('admin-confirm-payouts', txnId && logId ? { txn_id: txnId, log_id: logId } : {});
+}
