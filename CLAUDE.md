@@ -258,6 +258,7 @@ Displays: current package price, package contents, Xanax/Ecstasy OD payout amoun
 | `admin-test-operator-key` | Admin   | Check the operator key (secret or saved) works and can read the log |
 | `admin-scan-partner-payments` | Admin | Scan Giro's log for Send Money to partners; auto-record "commission" sends |
 | `admin-record-partner-payment` | Admin | Count an unmatched send as a commission payment |
+| `admin-confirm-payouts` | Admin | Match cash sends in Giro's log to unpaid ODs and mark them `payout_sent` (`payout_log_id`, migration 022). Auto = Send Money after the OD, from the amount due to 10% over; other sends are offered for a one-tap confirm. Also runs on `get-availability`, throttled to 10 min |
 | `admin-check-package-trade` | Admin | Before Mark Purchased on La Bella Vita: total money received from the player in Giro's log vs cash due |
 | `relay-email`            | `x-registry-secret` | Sends an email for Bounty Hunter (daily payout summary) via this project's SMTP. Recipient is always `NOTIFY_EMAIL`; callers can't choose it |
 

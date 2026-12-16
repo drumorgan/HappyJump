@@ -17,6 +17,7 @@ import {
   isValidTransition,
   computeTier,
   computeCleanStreak,
+  matchPayoutSends,
 } from '../src/logic.js';
 
 // ── Default config matching CLAUDE.md defaults ──────────────────────
@@ -783,5 +784,42 @@ describe('end-to-end payout scenarios', () => {
     const { ecstasyPayout } = computePriceComponents(DEFAULT_CONFIG);
     const payout = computePayoutAmount(odDrug, { xanax_payout: 0, ecstasy_payout: ecstasyPayout });
     expect(payout).toBe(ecstasyPayout);
+  });
+});
+
+describe('matchPayoutSends', () => {
+  const od = (o = {}) => ({ id: 'a', torn_id: '11', payout_amount: 4400000, od_ts: 1000, ...o });
+  const send = (o = {}) => ({ log_id: 'L1', receiver: '11', amount: 4400000, ts: 1100, kind: 'send', message: '', ...o });
+  const settled = (ods, sends) => matchPayoutSends(ods, sends).settled.map((m) => [m.txn_id, m.send.log_id]);
+
+  it('settles an exact or rounded-up send after the OD', () => {
+    expect(settled([od()], [send()])).toEqual([['a', 'L1']]);
+    expect(settled([od()], [send({ amount: 4500000 })])).toEqual([['a', 'L1']]);
+  });
+  it('offers a short send for confirmation instead of settling it', () => {
+    const r = matchPayoutSends([od()], [send({ amount: 4399999 })]);
+    expect(r.settled).toEqual([]);
+    expect(r.possible[0].sends).toHaveLength(1);
+  });
+  it('ignores sends before the OD or to someone else', () => {
+    const r = matchPayoutSends([od()], [send({ ts: 999 }), send({ log_id: 'L2', receiver: '12' })]);
+    expect(r).toEqual({ settled: [], possible: [{ txn_id: 'a', sends: [] }] });
+  });
+  it('needs a payout message for a send well over the amount', () => {
+    expect(settled([od()], [send({ amount: 9000000 })])).toEqual([]);
+    expect(settled([od()], [send({ amount: 9000000, message: 'HappyJump Payout - Xanax OD' })])).toHaveLength(1);
+  });
+  it('never auto-settles commission, bounty or trade money', () => {
+    for (const o of [{ message: 'commission' }, { message: 'Bounty paid' }, { kind: 'trade' }]) {
+      expect(settled([od()], [send(o)])).toEqual([]);
+    }
+  });
+  it('uses one send for only one policy', () => {
+    const ods = [od(), od({ id: 'b', od_ts: 1050 })];
+    expect(settled(ods, [send()])).toEqual([['a', 'L1']]);
+    expect(settled(ods, [send(), send({ log_id: 'L2', ts: 1200 })])).toEqual([['a', 'L1'], ['b', 'L2']]);
+  });
+  it('does not settle when a hand-cleared payout makes the send ambiguous', () => {
+    expect(settled([od({ ambiguous: true })], [send()])).toEqual([]);
   });
 });
