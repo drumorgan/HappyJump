@@ -2083,6 +2083,34 @@ async function resolveReferral(
 // change it here too. create-transaction still recomputes and is the only
 // source of truth for what's owed; this is a preview.
 // Auth: { key } (raw Torn key) or a Happy Jump session, like report-od.
+// Settle a player's open policy before they buy again (Dru, 2026-12-22: a
+// client who finished clean had to wait before the next purchase). If the
+// 3-day timer has run out, close it now instead of waiting for the sweep.
+// If they've finished the jump, run the same clean-close check as
+// check-drug-usage (needs their key or session; ownership is checked there).
+// Never throws: on any problem the usual "active deal" rule still applies.
+async function settleOpenPolicy(supabase: any, tornId: string, authBody: any | null) {
+  try {
+    const { data: open } = await supabase
+      .from('transactions')
+      .select('id, closes_at')
+      .eq('torn_id', tornId)
+      .eq('status', 'purchased')
+      .limit(1)
+      .maybeSingle();
+    if (!open) return;
+    if (open.closes_at && new Date(open.closes_at).getTime() < Date.now()) {
+      lastAutoCloseRun = 0;
+      await autoCloseExpired(supabase);
+      return;
+    }
+    if (!authBody || !(authBody.key || authBody.api_key || authBody.session_token)) return;
+    await handleCheckDrugUsage({ ...authBody, txn_id: open.id });
+  } catch (e) {
+    console.log(`[settleOpenPolicy] ${tornId}: ${(e as Error)?.message || e}`);
+  }
+}
+
 async function handleQuote(body: any) {
   const resolved = await resolveApiKey(body);
   if (resolved instanceof Response) return resolved;
@@ -2094,6 +2122,7 @@ async function handleQuote(body: any) {
   const tornId = String(ident.player_id);
 
   const supabase = serviceClient();
+  await settleOpenPolicy(supabase, tornId, body);
   const [{ data: config, error: configErr }, { data: client }, { count: activeCount }, { data: history }, { data: buyerPartner }] = await Promise.all([
     supabase.from('config').select('*').single(),
     supabase.from('clients').select('is_blocked, famiglia_permanent').eq('torn_id', tornId).maybeSingle(),
@@ -2201,7 +2230,8 @@ async function handleCreateTransaction(body: any) {
     return json({ error: 'Failed to load config' }, 500);
   }
 
-  // Check for existing active deal
+  // Check for existing active deal (after closing one that's already done)
+  await settleOpenPolicy(supabase, String(torn_id), body);
   const { count: playerActiveCount } = await supabase
     .from('transactions')
     .select('id', { count: 'exact', head: true })
@@ -2209,7 +2239,7 @@ async function handleCreateTransaction(body: any) {
     .in('status', ['requested', 'purchased']);
 
   if ((playerActiveCount || 0) > 0) {
-    return json({ error: 'You already have an active deal. Wait for it to close before purchasing again.' }, 400);
+    return json({ error: 'You already have an active deal. If you finished your jump, take your last drug and wait a minute for Torn\'s log, then try again.' }, 400);
   }
 
   // Snapshot prices should match what the client was shown on screen, which
@@ -2366,7 +2396,7 @@ async function handleCreateTransaction(body: any) {
   if (txnErr) {
     // uniq_transactions_one_open_deal (migration 021) — a second tap raced the check above.
     if ((txnErr as any).code === '23505') {
-      return json({ error: 'You already have an active deal. Wait for it to close before purchasing again.' }, 400);
+      return json({ error: 'You already have an active deal. If you finished your jump, take your last drug and wait a minute for Torn\'s log, then try again.' }, 400);
     }
     return json({ error: txnErr.message }, 500);
   }
@@ -2437,6 +2467,8 @@ async function handleGetPlayerTransactions(body: any) {
   if (!torn_id) return json({ error: 'Missing torn_id' }, 400);
 
   const supabase = serviceClient();
+  // Close an expired 3-day policy now, so the page shows it closed.
+  await settleOpenPolicy(supabase, String(torn_id), null);
 
   const [txnResult, clientResult] = await Promise.all([
     supabase
