@@ -536,7 +536,27 @@ form.addEventListener('submit', async (e) => {
 });
 
 // --- Show personalized player view ---
+// Last player view, so a policy that closes while the page is open can rebuild
+// it with the Buy button back (has_active_deal is read once per render).
+let lastPlayerView = null;
+let jumpPollTimer = null;
+
+// Policy just closed clean (Ecstasy taken / 4 Xanax for La Scorta): reload the
+// whole player view so tier, clean count and the Buy button update at once.
+async function refreshAfterClose(tornId) {
+  if (jumpPollTimer) { clearInterval(jumpPollTimer); jumpPollTimer = null; }
+  const history = await getPlayerTransactions(tornId || lastPlayerView?.player?.torn_id || '');
+  if (lastPlayerView) {
+    showPlayerView(lastPlayerView.player, lastPlayerView.config, history, lastPlayerView.apiKey);
+    document.getElementById('buy-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } else {
+    renderActiveDeal(history.transactions);
+    renderHistory(history.transactions);
+  }
+}
+
 function showPlayerView(player, config, history, apiKey) {
+  lastPlayerView = { player, config, apiKey };
   storefrontEl.classList.add('hidden');
   playerViewEl.classList.remove('hidden');
 
@@ -733,7 +753,12 @@ function renderActiveDeal(transactions) {
   const activeTxn = (transactions || []).find(
     (t) => t.status === 'requested' || t.status === 'purchased' || t.status === 'od_xanax' || t.status === 'od_ecstasy'
   );
-  if (activeTxn) {
+  if (!activeTxn) {
+    activeDealSection.classList.add('hidden');
+    if (jumpPollTimer) { clearInterval(jumpPollTimer); jumpPollTimer = null; }
+    return;
+  }
+  {
     activeDealSection.classList.remove('hidden');
     const body = document.getElementById('active-deal-body');
 
@@ -895,6 +920,12 @@ function renderActiveDeal(transactions) {
     // Proactive check: if purchased, check drug usage progress and auto-close if complete
     if (activeTxn.status === 'purchased' && currentAuth()) {
       runDrugUsageCheck(activeTxn);
+      // Keep checking while the page is open, so finishing the jump in Torn
+      // brings the Buy button back without a tap. Torn's log lags ~a minute.
+      if (jumpPollTimer) clearInterval(jumpPollTimer);
+      jumpPollTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') runDrugUsageCheck(activeTxn);
+      }, 45000);
       const refreshBtn = document.getElementById('drug-progress-refresh');
       if (refreshBtn) {
         refreshBtn.addEventListener('click', () => {
@@ -920,11 +951,8 @@ function runDrugUsageCheck(activeTxn) {
   if (!auth) return Promise.resolve();
   return checkDrugUsage(auth, activeTxn.id).then((result) => {
     if (result && result.policy_closed) {
-      showToast(result.detail || 'Happy Jump complete — policy closed clean!', 'success');
-      return getPlayerTransactions(activeTxn.torn_id || '').then((h) => {
-        renderActiveDeal(h.transactions);
-        renderHistory(h.transactions);
-      });
+      showToast((result.detail || 'Happy Jump complete — policy closed clean!') + ' You can buy your next policy now.', 'success');
+      return refreshAfterClose(activeTxn.torn_id);
     }
     // Update progress display
     const progressEl = document.getElementById('drug-progress-content');
@@ -988,9 +1016,7 @@ async function handleReportOd(e) {
       statusEl.textContent = result.detail;
       statusEl.className = 'od-report-success';
       showToast(result.detail, 'success');
-      const history = await getPlayerTransactions(result.torn_id || '');
-      renderActiveDeal(history.transactions);
-      renderHistory(history.transactions);
+      await refreshAfterClose(result.torn_id);
     } else {
       statusEl.textContent = result.detail;
       statusEl.className = 'od-report-error';
@@ -1231,3 +1257,10 @@ async function renderPartnerCard() {
     }
   };
 }
+
+// Coming back from Torn after taking the Ecstasy: check straight away.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && jumpPollTimer) {
+    document.getElementById('drug-progress-refresh')?.click();
+  }
+});
